@@ -1235,6 +1235,7 @@ class PayTosButton(
     def __init__(self, session_id: int, accepted: bool = False):
         super().__init__(
             discord.ui.Button(
+                label="accept tos",
                 emoji=PAY_WHITE_COLLAR,
                 style=discord.ButtonStyle.secondary,
                 custom_id=f"pay:tos:{session_id}",
@@ -1255,10 +1256,7 @@ class PayTosButton(
         done.add_item(PayTosButton(self.session_id, accepted=True))
         await interaction.response.edit_message(view=done)
         embed = discord.Embed(description=pay_payments_text(pay_total_for(session, None)), color=COLOR)
-        await interaction.channel.send(
-            embed=embed, view=PayMethodView(self.session_id),
-            reference=interaction.message, mention_author=False,
-        )
+        await interaction.channel.send(embed=embed, view=PayMethodView(self.session_id))
 
 
 class PayMethodButton(
@@ -1266,9 +1264,10 @@ class PayMethodButton(
     template=r"pay:m:(?P<key>robux|discord|cashapp):(?P<sid>\d+)",
 ):
     def __init__(self, key: str, session_id: int):
-        _, emoji = PAY_METHODS[key]
+        label, emoji = PAY_METHODS[key]
         super().__init__(
             discord.ui.Button(
+                label=label,
                 emoji=emoji,
                 style=discord.ButtonStyle.secondary,
                 custom_id=f"pay:m:{key}:{session_id}",
@@ -1287,7 +1286,7 @@ class PayMethodButton(
             return
         await interaction.response.defer()
         embed = discord.Embed(description=pay_method_text(self.key, pay_total_for(session, self.key)), color=COLOR)
-        await interaction.channel.send(embed=embed, reference=interaction.message, mention_author=False)
+        await interaction.channel.send(embed=embed)
 
 
 class PayMethodView(discord.ui.View):
