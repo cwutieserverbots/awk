@@ -103,6 +103,18 @@ def init_db() -> None:
             conn.execute(f"ALTER TABLE settings ADD COLUMN {col} TEXT")
         except sqlite3.OperationalError:
             pass
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS pay_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            total TEXT NOT NULL,
+            robux_total TEXT,
+            created_at REAL NOT NULL
+        )
+        """
+    )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_vouches_guild ON vouches (guild_id, created_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_vouch_files_vouch ON vouch_files (vouch_id)")
     conn.commit()
@@ -153,7 +165,8 @@ class Bot(discord.Client):
 
     async def setup_hook(self):
         init_db()
-        self.add_dynamic_items(OrderButton)  # keeps the order buttons working after a restart
+        # keeps the order + pay buttons working after a restart
+        self.add_dynamic_items(OrderButton, PayTosButton, PayMethodButton)
         await self.tree.sync()
         timer_loop.start()
         update_vouch_counts.start()
@@ -1075,6 +1088,271 @@ async def order(
         )
         return
     await interaction.followup.send(f"{HEART} order posted in {queue.mention}", ephemeral=True)
+
+
+# ───────────────────────── /pay and /notify ─────────────────────────
+# /pay posts the tos agreement. Accepting it shows the payment picker, and each
+# payment button posts that method's instructions with the customer's total.
+
+PAY_CLIPS = "<:doggyclips:1573706563577970789>"
+PAY_MADEBY = "<:madebyawk2:1568716861921566730>"
+PAY_BOW = "<:doggybow:1573701742053556435>"
+PAY_PINK_COLLAR = "<:doggypinkcollar:1573704419785056256>"
+PAY_WHITE_COLLAR = "<:doggywhitecollar:1573704323035041912>"
+PAY_BORDER = "<:dnsawk:1573752333454540930><:dnsawk:1573752317176582154>" * 4 + "<:dnsawk:1573752333454540930>"
+PAY_DIVIDER = f"┈┈┈┈{PAY_BOW}┈┈┈┈"
+
+# key -> (label, emoji), in the order they show on the message (pink / white alternating)
+PAY_METHODS = {
+    "robux": ("robux", PAY_PINK_COLLAR),
+    "discord": ("discord", PAY_WHITE_COLLAR),
+    "cashapp": ("cashapp", PAY_PINK_COLLAR),
+}
+
+
+def pay_tos_text() -> str:
+    return (
+        f"{PAY_CLIPS} : __tos agreement__\n\n"
+        f"{PAY_BORDER}\n"
+        f"you must agree to our tos in order to continue.\n"
+        f"**failure to do so will result in the closing of your order**{HEART}\n"
+        f"      {PAY_MADEBY} press {PAY_WHITE_COLLAR} to accept tos!\n"
+        f"{PAY_DIVIDER}\n"
+        f"-# by agreeing you are complying with all rules, tos and services of /awk."
+    )
+
+
+def pay_payments_text(total: str) -> str:
+    return (
+        f"{PAY_CLIPS} : __payments__\n\n"
+        f"{PAY_BORDER}\n"
+        f"please select what you'll be paying with,\n"
+        f"        {PAY_MADEBY} your total is {total}\n"
+        f"{PAY_DIVIDER}\n"
+        f"**taxes / fees must be covered**!{HEART}"
+    )
+
+
+def pay_method_text(key: str, total: str) -> str:
+    if key == "robux":
+        return (
+            f"{PAY_CLIPS} : __robux__\n\n"
+            f"{PAY_BORDER}\n"
+            f"if paying with robux, you can find gamepasses under this [game](https://www.roblox.com/games/81136711082609/unnamed). \n"
+            f"**if paying with plus, you can find our profiles here: [yua](https://www.roblox.com/users/1512577962/profile) / [soren](https://www.roblox.com/users/3164393053/profile).**\n"
+            f"        {PAY_MADEBY} your total is {total}\n"
+            f"{PAY_DIVIDER}\n"
+            f"**send proof when sent!**{HEART}"
+        )
+    if key == "discord":
+        return (
+            f"{PAY_CLIPS} : __discord__\n\n"
+            f"{PAY_BORDER}\n"
+            f"if paying with nitro or decors, **please send whichever is requested to the recipients dms**\n"
+            f"        {PAY_MADEBY} your total is {total}\n"
+            f"{PAY_DIVIDER}\n"
+            f"**send proof when bought!**{HEART}"
+        )
+    return (
+        f"{PAY_CLIPS} : __cashapp__\n\n"
+        f"{PAY_BORDER}\n"
+        f"if paying with cashapp, please remember to set the note as something related to **food** or leave it as **\"gas\"**!\n"
+        f"{PAY_MADEBY} **chul190** -- send to this cashapp!\n"
+        f"        {PAY_MADEBY} your total is {total}\n"
+        f"{PAY_DIVIDER}\n"
+        f"**send proof when sent!{HEART}**"
+    )
+
+
+def format_usd(raw: str | None) -> str | None:
+    if not raw or not raw.strip():
+        return None
+    s = raw.strip().lstrip("$").replace(",", "")
+    try:
+        n = float(s)
+    except ValueError:
+        return raw.strip()
+    return f"${n:,.0f}" if n == int(n) else f"${n:,.2f}"
+
+
+def format_robux(raw: str | None) -> str | None:
+    if not raw or not raw.strip():
+        return None
+    try:
+        return f"{ROBUX} {parse_amount(raw):,}"
+    except ValueError:
+        return raw.strip()
+
+
+def pay_totals(session) -> tuple[str | None, str | None]:
+    # the "total" column holds the usd amount, "robux_total" holds the robux amount
+    return session["total"] or None, session["robux_total"] or None
+
+
+def pay_total_for(session, key: str | None) -> str:
+    usd, robux = pay_totals(session)
+    if key == "robux":
+        return robux or usd or "{…}"
+    if key in ("discord", "cashapp"):
+        return usd or robux or "{…}"
+    # payments overview shows both when both are set
+    return " / ".join(t for t in (usd, robux) if t) or "{…}"
+
+
+def create_pay_session(guild_id: int, user_id: int, total: str, robux_total: str | None) -> int:
+    conn = get_db()
+    try:
+        cur = conn.execute(
+            "INSERT INTO pay_sessions (guild_id, user_id, total, robux_total, created_at) VALUES (?, ?, ?, ?, ?)",
+            (guild_id, user_id, total, robux_total, time.time()),
+        )
+        conn.commit()
+        return cur.lastrowid
+    finally:
+        conn.close()
+
+
+def get_pay_session(session_id: int):
+    return db_one("SELECT * FROM pay_sessions WHERE id = ?", (session_id,))
+
+
+async def pay_check_user(interaction: discord.Interaction, session) -> bool:
+    # only the customer (or staff) can press the pay buttons
+    if session is None:
+        await interaction.response.send_message("I can't find this payment anymore, ask staff to run `/pay` again.", ephemeral=True)
+        return False
+    is_staff = interaction.guild is not None and interaction.user.guild_permissions.manage_guild
+    if interaction.user.id != session["user_id"] and not is_staff:
+        await interaction.response.send_message("these buttons aren't for you", ephemeral=True)
+        return False
+    return True
+
+
+class PayTosButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"pay:tos:(?P<sid>\d+)",
+):
+    def __init__(self, session_id: int, accepted: bool = False):
+        super().__init__(
+            discord.ui.Button(
+                emoji=PAY_WHITE_COLLAR,
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"pay:tos:{session_id}",
+                disabled=accepted,
+            )
+        )
+        self.session_id = session_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match: re.Match):
+        return cls(int(match["sid"]))
+
+    async def callback(self, interaction: discord.Interaction):
+        session = get_pay_session(self.session_id)
+        if not await pay_check_user(interaction, session):
+            return
+        done = discord.ui.View(timeout=None)
+        done.add_item(PayTosButton(self.session_id, accepted=True))
+        await interaction.response.edit_message(view=done)
+        embed = discord.Embed(description=pay_payments_text(pay_total_for(session, None)), color=COLOR)
+        await interaction.channel.send(
+            embed=embed, view=PayMethodView(self.session_id),
+            reference=interaction.message, mention_author=False,
+        )
+
+
+class PayMethodButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"pay:m:(?P<key>robux|discord|cashapp):(?P<sid>\d+)",
+):
+    def __init__(self, key: str, session_id: int):
+        _, emoji = PAY_METHODS[key]
+        super().__init__(
+            discord.ui.Button(
+                emoji=emoji,
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"pay:m:{key}:{session_id}",
+            )
+        )
+        self.key = key
+        self.session_id = session_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match: re.Match):
+        return cls(match["key"], int(match["sid"]))
+
+    async def callback(self, interaction: discord.Interaction):
+        session = get_pay_session(self.session_id)
+        if not await pay_check_user(interaction, session):
+            return
+        await interaction.response.defer()
+        embed = discord.Embed(description=pay_method_text(self.key, pay_total_for(session, self.key)), color=COLOR)
+        await interaction.channel.send(embed=embed, reference=interaction.message, mention_author=False)
+
+
+class PayMethodView(discord.ui.View):
+    def __init__(self, session_id: int):
+        super().__init__(timeout=None)
+        for key in PAY_METHODS:
+            self.add_item(PayMethodButton(key, session_id))
+
+
+@bot.tree.command(name="pay", description="Post the tos agreement + payment options for a customer")
+@app_commands.checks.has_permissions(manage_guild=True)
+@app_commands.describe(
+    user="The customer",
+    usd="Their USD total, like 15 or 15.50 (shown on discord + cashapp)",
+    robux="Their Robux total, like 1500 or 1.5k (shown on robux)",
+)
+async def pay(interaction: discord.Interaction, user: discord.Member, usd: str | None = None, robux: str | None = None):
+    guild = guild_only(interaction)
+    usd_text, robux_text = format_usd(usd), format_robux(robux)
+    if not usd_text and not robux_text:
+        await interaction.response.send_message("put a usd total, a robux total, or both", ephemeral=True)
+        return
+    session_id = create_pay_session(guild.id, user.id, usd_text or "", robux_text)
+
+    # reply privately, then post as the bot so no "used /pay" line shows
+    await interaction.response.defer(ephemeral=True)
+    tos = discord.ui.View(timeout=None)
+    tos.add_item(PayTosButton(session_id))
+    embed = discord.Embed(description=pay_tos_text(), color=COLOR)
+    try:
+        await interaction.channel.send(embed=embed, view=tos)
+    except discord.HTTPException as e:
+        await interaction.followup.send(
+            f"couldn't post here, make sure I have View Channel, Send Messages and Embed Links in this channel ({e.status})",
+            ephemeral=True,
+        )
+        return
+    await interaction.delete_original_response()
+
+
+@bot.tree.command(name="notify", description="DM a customer to check their ticket (24hr warning)")
+@app_commands.checks.has_permissions(manage_guild=True)
+@app_commands.describe(
+    user="The customer",
+    ticket="Their ticket channel (defaults to this channel)",
+)
+async def notify(interaction: discord.Interaction, user: discord.Member, ticket: discord.TextChannel | None = None):
+    guild_only(interaction)
+    ticket = ticket or interaction.channel
+    msg = (
+        f"{PAY_CLIPS} : Please check your ticket {ticket.mention}, if there's no reply within the next 24hrs "
+        f"your ticket will be closed with no refund!{HEART}"
+    )
+    try:
+        await user.send(msg)
+    except discord.HTTPException:
+        # their DMs are closed, so ping them in the ticket instead
+        try:
+            await ticket.send(f"{user.mention} {msg}")
+        except discord.HTTPException:
+            await interaction.response.send_message(f"I couldn't DM {user.mention} or post in {ticket.mention}.", ephemeral=True)
+            return
+        await interaction.response.send_message(f"{HEART} their DMs are closed, so I pinged them in {ticket.mention}", ephemeral=True)
+        return
+    await interaction.response.send_message(f"{HEART} DMed {user.mention}", ephemeral=True)
 
 
 @bot.event
