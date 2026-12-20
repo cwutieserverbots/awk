@@ -1109,6 +1109,31 @@ PAY_METHODS = {
     "cashapp": ("cashapp", PAY_PINK_COLLAR),
 }
 
+# Discord rejects a whole message (400 "Invalid emoji") if a button uses a custom emoji
+# the bot can't access. If that happens, this flips off and the pay buttons post without
+# their emoji instead of failing. Fix the emoji access and restart the bot to get them back.
+_pay_button_emojis = True
+
+
+def pay_emoji(emoji: str) -> str | None:
+    return emoji if _pay_button_emojis else None
+
+
+def is_emoji_error(e: discord.HTTPException) -> bool:
+    return e.status == 400 and "emoji" in (e.text or "").lower()
+
+
+async def pay_send(channel, embed: discord.Embed, make_view):
+    global _pay_button_emojis
+    try:
+        return await channel.send(embed=embed, view=make_view())
+    except discord.HTTPException as e:
+        if not (_pay_button_emojis and is_emoji_error(e)):
+            raise
+        print(f"Pay buttons: Discord rejected the button emojis, posting without them: {e.text}")
+        _pay_button_emojis = False
+        return await channel.send(embed=embed, view=make_view())
+
 
 def pay_tos_text() -> str:
     return (
@@ -1236,7 +1261,7 @@ class PayTosButton(
         super().__init__(
             discord.ui.Button(
                 label="accept tos",
-                emoji=PAY_WHITE_COLLAR,
+                emoji=pay_emoji(PAY_WHITE_COLLAR),
                 style=discord.ButtonStyle.secondary,
                 custom_id=f"pay:tos:{session_id}",
                 disabled=accepted,
@@ -1249,14 +1274,26 @@ class PayTosButton(
         return cls(int(match["sid"]))
 
     async def callback(self, interaction: discord.Interaction):
+        global _pay_button_emojis
         session = get_pay_session(self.session_id)
         if not await pay_check_user(interaction, session):
             return
-        done = discord.ui.View(timeout=None)
-        done.add_item(PayTosButton(self.session_id, accepted=True))
-        await interaction.response.edit_message(view=done)
+
+        def done_view():
+            v = discord.ui.View(timeout=None)
+            v.add_item(PayTosButton(self.session_id, accepted=True))
+            return v
+
+        try:
+            await interaction.response.edit_message(view=done_view())
+        except discord.HTTPException as e:
+            if not is_emoji_error(e):
+                raise
+            _pay_button_emojis = False
+            await interaction.response.edit_message(view=done_view())
+
         embed = discord.Embed(description=pay_payments_text(pay_total_for(session, None)), color=COLOR)
-        await interaction.channel.send(embed=embed, view=PayMethodView(self.session_id))
+        await pay_send(interaction.channel, embed, lambda: PayMethodView(self.session_id))
 
 
 class PayMethodButton(
@@ -1268,7 +1305,7 @@ class PayMethodButton(
         super().__init__(
             discord.ui.Button(
                 label=label,
-                emoji=emoji,
+                emoji=pay_emoji(emoji),
                 style=discord.ButtonStyle.secondary,
                 custom_id=f"pay:m:{key}:{session_id}",
             )
@@ -1313,16 +1350,24 @@ async def pay(interaction: discord.Interaction, user: discord.Member, usd: str |
 
     # reply privately, then post as the bot so no "used /pay" line shows
     await interaction.response.defer(ephemeral=True)
-    tos = discord.ui.View(timeout=None)
-    tos.add_item(PayTosButton(session_id))
+
+    def tos_view():
+        v = discord.ui.View(timeout=None)
+        v.add_item(PayTosButton(session_id))
+        return v
+
     embed = discord.Embed(description=pay_tos_text(), color=COLOR)
     try:
-        await interaction.channel.send(embed=embed, view=tos)
-    except discord.HTTPException as e:
+        await pay_send(interaction.channel, embed, tos_view)
+    except discord.Forbidden:
         await interaction.followup.send(
-            f"couldn't post here, make sure I have View Channel, Send Messages and Embed Links in this channel ({e.status})",
+            "couldn't post here, make sure I have View Channel, Send Messages and Embed Links in this channel",
             ephemeral=True,
         )
+        return
+    except discord.HTTPException as e:
+        print(f"/pay send failed: {e.status} {e.text}")
+        await interaction.followup.send(f"Discord rejected the message ({e.status}): {(e.text or '')[:1500]}", ephemeral=True)
         return
     await interaction.delete_original_response()
 
