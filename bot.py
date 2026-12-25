@@ -14,8 +14,8 @@ from discord.ext import tasks
 
 TOKEN = os.getenv("DISCORD_TOKEN")
 
-HEART = "<:whiteheartawk:1566486532980740266>"
-ROBUX = "<:robuxawk:1568714859678408745>"
+HEART = "<:awkdonotsteal:1585002960969277490>"
+ROBUX = "<:awkdonotsteal:1585027760739582062>"
 COLOR = 0xFFDADA
 
 # Railway sets RAILWAY_VOLUME_MOUNT_PATH when a volume is attached
@@ -211,7 +211,7 @@ async def start_fp(interaction: discord.Interaction, hours: int):
     })
     save_timers()
     await interaction.response.send_message(
-        f"{HEART} : {hours}hrs fast past timer has started - "
+        f"{HEART} {hours}hrs fast past timer has started - "
         f"Reminder will occur 5 hours before time is up . ."
     )
 
@@ -239,7 +239,8 @@ async def timer_loop():
             t["reminded"] = True
             changed = True
             if now < t["end"]:
-                await channel.send(f"{HEART} Fast Pass Timer : 5 hours left! {mention}")
+                left = math.ceil((t["end"] - now) / 3600)
+                await channel.send(f"{HEART} Fast Pass Timer : {left} Hour{'s' if left != 1 else ''} Left! {mention}")
         if now >= t["end"]:
             await channel.send(f"{HEART} Fast Pass Timer : Time is up! {mention}")
             timers.remove(t)
@@ -1094,19 +1095,20 @@ async def order(
 # /pay posts the tos agreement. Accepting it shows the payment picker, and each
 # payment button posts that method's instructions with the customer's total.
 
-PAY_CLIPS = "<:doggyclips:1573706563577970789>"
-PAY_MADEBY = "<:madebyawk2:1568716861921566730>"
-PAY_BOW = "<:doggybow:1573701742053556435>"
-PAY_PINK_COLLAR = "<:doggypinkcollar:1573704419785056256>"
-PAY_WHITE_COLLAR = "<:doggywhitecollar:1573704323035041912>"
-PAY_BORDER = "<:dnsawk:1573752333454540930><:dnsawk:1573752317176582154>" * 4 + "<:dnsawk:1573752333454540930>"
+PAY_CLIPS = "<:awkdonotsteal:1585005687367278592>"  # tos + payments header
+PAY_CASHAPP = "<:awkdonotsteal:1585028349124673648>"
+PAY_DISCORD = "<:awkdonotsteal:1585031627845931028>"
+PAY_PRESS = "<:awkdonotsteal:1584314356542480385>"  # in front of "press ... to accept tos"
+PAY_ICON = "<:awkdonotsteal:1584312880130691245>"  # accept tos button + "your total is" lines
+PAY_BOW = "<:emoji_13:1585032725088178278>"
+PAY_BORDER = "<:awkdonotsteal:1584315332426989608><:awkdonotsteal:1584315393030230127>" * 7
 PAY_DIVIDER = f"┈┈┈┈{PAY_BOW}┈┈┈┈"
 
-# key -> (label, emoji), in the order they show on the message (pink / white alternating)
+# key -> (label, emoji), in the order they show on the message
 PAY_METHODS = {
-    "robux": ("robux", PAY_PINK_COLLAR),
-    "discord": ("discord", PAY_WHITE_COLLAR),
-    "cashapp": ("cashapp", PAY_PINK_COLLAR),
+    "robux": ("robux", ROBUX),
+    "discord": ("discord", PAY_DISCORD),
+    "cashapp": ("cashapp", PAY_CASHAPP),
 }
 
 # Discord rejects a whole message (400 "Invalid emoji") if a button uses a custom emoji
@@ -1140,8 +1142,8 @@ def pay_tos_text() -> str:
         f"{PAY_CLIPS} : __tos agreement__\n\n"
         f"{PAY_BORDER}\n"
         f"you must agree to our tos in order to continue.\n"
-        f"**failure to do so will result in the closing of your order**{HEART}\n"
-        f"      {PAY_MADEBY} press {PAY_WHITE_COLLAR} to accept tos!\n"
+        f"**failure to do so will result in the closing of your order {HEART}**\n"
+        f"{PAY_PRESS} press {PAY_ICON} to accept tos!\n"
         f"{PAY_DIVIDER}\n"
         f"-# by agreeing you are complying with all rules, tos and services of /awk."
     )
@@ -1152,40 +1154,40 @@ def pay_payments_text(total: str) -> str:
         f"{PAY_CLIPS} : __payments__\n\n"
         f"{PAY_BORDER}\n"
         f"please select what you'll be paying with,\n"
-        f"        {PAY_MADEBY} your total is {total}\n"
+        f"{PAY_ICON} your total is {total}\n"
         f"{PAY_DIVIDER}\n"
-        f"**taxes / fees must be covered**!{HEART}"
+        f"**taxes / fees must be covered!**{HEART}"
     )
 
 
 def pay_method_text(key: str, total: str) -> str:
     if key == "robux":
         return (
-            f"{PAY_CLIPS} : __robux__\n\n"
+            f"{ROBUX} : __robux__\n\n"
             f"{PAY_BORDER}\n"
-            f"if paying with robux, you can find gamepasses under this [game](https://www.roblox.com/games/81136711082609/unnamed). \n"
-            f"**if paying with plus, you can find our profiles here: [yua](https://www.roblox.com/users/1512577962/profile) / [soren](https://www.roblox.com/users/3164393053/profile).**\n"
-            f"        {PAY_MADEBY} your total is {total}\n"
+            f"if paying with **robux**, you can find gamepasses under this [game](https://www.roblox.com/games/81136711082609/unnamed).\n"
+            f"if paying with **plus**, you can find our profiles **here:** __[yua](https://www.roblox.com/users/1512577962/profile) / [soren](https://www.roblox.com/users/3164393053/profile).__\n"
+            f"{PAY_ICON} your total is {total}\n"
             f"{PAY_DIVIDER}\n"
             f"**send proof when sent!**{HEART}"
         )
     if key == "discord":
         return (
-            f"{PAY_CLIPS} : __discord__\n\n"
+            f"{PAY_DISCORD} : __discord__\n\n"
             f"{PAY_BORDER}\n"
             f"if paying with nitro or decors, **please send whichever is requested to the recipients dms**\n"
-            f"        {PAY_MADEBY} your total is {total}\n"
+            f"{PAY_ICON} your total is {total}\n"
             f"{PAY_DIVIDER}\n"
-            f"**send proof when bought!**{HEART}"
+            f"**send proof when bought!** {HEART}"
         )
     return (
-        f"{PAY_CLIPS} : __cashapp__\n\n"
+        f"{PAY_CASHAPP} : __cashapp__\n\n"
         f"{PAY_BORDER}\n"
-        f"if paying with cashapp, please remember to set the note as something related to **food** or leave it as **\"gas\"**!\n"
-        f"{PAY_MADEBY} **chul190** -- send to this cashapp!\n"
-        f"        {PAY_MADEBY} your total is {total}\n"
+        f"if paying with cashapp, please remember to set the note as something related to **food** or leave it as \"**gas**\"!\n"
+        f"{PAY_ICON} **chul190** -- send to this cashapp!\n"
+        f"{PAY_ICON} your total is {total}\n"
         f"{PAY_DIVIDER}\n"
-        f"**send proof when sent!{HEART}**"
+        f"**send proof when sent!**{HEART}"
     )
 
 
@@ -1261,7 +1263,7 @@ class PayTosButton(
         super().__init__(
             discord.ui.Button(
                 label="accept tos",
-                emoji=pay_emoji(PAY_WHITE_COLLAR),
+                emoji=pay_emoji(PAY_ICON),
                 style=discord.ButtonStyle.secondary,
                 custom_id=f"pay:tos:{session_id}",
                 disabled=accepted,
